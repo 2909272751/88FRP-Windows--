@@ -355,11 +355,8 @@
     el.serviceList.hidden = services.length === 0;
     const renderCard = (service) => {
       const http = service.kind === "http";
-      const endpoint = service.kind === "tcp"
-        ? service.tcpEndpoint || `${domain}:${service.remotePort}`
-        : service.endpoint || (http ? "" : `${domain}:${service.remotePort}`);
-      const url = service.url || endpoint;
-      const canOpen = http && service.enabled && isHttpUrl(url) && service.online !== false;
+      const routes = serviceRoutes(service, domain);
+      const primary = routes[0];
       const relayStatus = service.relay?.status || "";
       const meta = serviceMeta(service);
       const onlineLabel = !service.enabled ? "已停用" : http || service.kind === "tcp"
@@ -369,6 +366,27 @@
             : relayStatus === "error" ? "通道异常" : "等待连接";
       const stateClass = !service.enabled ? "is-off"
         : service.online === false || relayStatus === "error" ? "is-warning" : "is-on";
+      const renderRoute = (route) => {
+        const available = service.enabled && route.available && Boolean(route.value);
+        const canOpen = http && available && isHttpUrl(route.value) && service.online !== false;
+        const text = !service.enabled
+          ? "启用后生成"
+          : !route.value
+            ? route.emptyHint
+            : !route.available
+              ? "尚未发布"
+              : formatRouteAddress(route.value);
+        return `
+          <div class="service-route service-route-${route.family}${available ? "" : " is-unavailable"}">
+            <span class="service-route-name"><i></i>${route.label}</span>
+            <code title="${escapeHtml(route.value || text)}">${escapeHtml(text)}</code>
+            <span class="service-route-tools">
+              ${available ? `<button class="service-route-button" data-action="copy-route" data-id="${escapeHtml(service.id)}" data-family="${route.family}" type="button" title="复制${route.label}地址" aria-label="复制${route.label}地址"><i class="icon-copy" aria-hidden="true"></i></button>` : ""}
+              ${canOpen ? `<a class="service-route-button" href="${escapeHtml(route.value)}" target="_blank" rel="noopener" title="打开${route.label}地址" aria-label="打开${route.label}地址"><i class="icon-external-link" aria-hidden="true"></i></a>` : ""}
+            </span>
+          </div>
+        `;
+      };
       return `
         <article class="service-card g37-service-row${service.enabled ? "" : " is-disabled"}">
           <span class="service-row-icon tone-${meta.tone}"><i class="${meta.icon}" aria-hidden="true"></i></span>
@@ -378,14 +396,19 @@
               <span class="service-tag">${escapeHtml(meta.tag)}</span>
               <span class="service-state ${stateClass}"><i></i>${onlineLabel}</span>
             </div>
-            <code class="service-row-url">${escapeHtml(http ? `${service.name}.${formatUrlHost(domain, port)}` : endpoint)}</code>
+            <div class="service-route-stack">
+              ${renderRoute(primary)}
+              <div class="service-route-pair">
+                ${renderRoute(routes[1])}
+                ${renderRoute(routes[2])}
+              </div>
+            </div>
             ${meta.description ? `<p class="service-description">${escapeHtml(meta.description)}</p>` : ""}
           </div>
           <div class="service-row-actions">
-            ${canOpen
-              ? `<a class="service-open-button" href="${escapeHtml(url)}" target="_blank" rel="noopener"><i class="icon-external-link" aria-hidden="true"></i><span>打开</span></a>`
+            ${http && service.enabled && primary.available && isHttpUrl(primary.value) && service.online !== false
+              ? `<a class="service-open-button" href="${escapeHtml(primary.value)}" target="_blank" rel="noopener"><i class="icon-external-link" aria-hidden="true"></i><span>打开</span></a>`
               : http && service.enabled ? `<span class="service-open-button is-disabled" title="本机服务未响应或链接尚未就绪"><i class="icon-external-link" aria-hidden="true"></i><span>打开</span></span>` : ""}
-            ${service.enabled ? `<button class="service-icon-button" data-action="copy" data-id="${escapeHtml(service.id)}" type="button" title="复制地址" aria-label="复制地址"><i class="icon-copy" aria-hidden="true"></i></button>` : ""}
             <details class="service-menu">
               <summary class="service-icon-button" title="更多操作" aria-label="更多操作"><i class="icon-more-horizontal" aria-hidden="true"></i></summary>
               <div class="service-menu-panel">
@@ -429,12 +452,52 @@
           <span class="home-service-icon tone-${meta.tone}"><i class="${meta.icon}" aria-hidden="true"></i></span>
           <span class="home-service-copy">
             <strong>${escapeHtml(meta.title)}</strong>
-            <span>${escapeHtml(meta.description || "已通过统一入口发布")}</span>
+            <span>${escapeHtml(meta.description || "自动双栈 · IPv6 · IPv4")}</span>
           </span>
           <span class="home-service-state ${service.online === false ? "is-warning" : ""}"><i></i>${service.online === false ? "未响应" : "在线"}</span>
         </a>
       `;
     }).join("");
+  }
+
+  function serviceRoutes(service, domain) {
+    const endpoints = service.endpoints && typeof service.endpoints === "object"
+      ? service.endpoints
+      : {
+        auto: service.url || service.tcpEndpoint || service.endpoint || "",
+        ipv6: "",
+        ipv4: "",
+      };
+    const availability = service.availability && typeof service.availability === "object"
+      ? service.availability
+      : {};
+    return [
+      {
+        family: "auto",
+        label: "自动",
+        value: endpoints.auto || "",
+        available: availability.auto !== false,
+        emptyHint: `等待生成 ${domain || "设备域名"} 入口`,
+      },
+      {
+        family: "ipv6",
+        label: "IPv6",
+        value: endpoints.ipv6 || "",
+        available: availability.ipv6 !== false,
+        emptyHint: "尚未检测到公网 IPv6",
+      },
+      {
+        family: "ipv4",
+        label: "IPv4",
+        value: endpoints.ipv4 || "",
+        available: availability.ipv4 !== false,
+        emptyHint: "IPv4 备用线路尚未就绪",
+      },
+    ];
+  }
+
+  function formatRouteAddress(value) {
+    return String(value || "").replace(/^https?:\/\//i, "").replace(/\/$/, "");
   }
 
   function renderDomain(overview, hydrateForms) {
@@ -805,11 +868,12 @@
       openServiceDialog(service);
       return;
     }
-    if (button.dataset.action === "copy") {
-      const endpoint = service.kind === "tcp"
-        ? service.tcpEndpoint
-        : service.kind === "udp" ? service.endpoint : "";
-      await copyText(service.url || endpoint || `${state.overview.device.domain}:${service.remotePort}`);
+    if (button.dataset.action === "copy-route" || button.dataset.action === "copy") {
+      const domain = state.overview?.device?.domain || "";
+      const route = serviceRoutes(service, domain).find((item) => (
+        item.family === (button.dataset.family || "auto")
+      ));
+      if (route?.value) await copyText(route.value);
       return;
     }
     if (button.dataset.action === "delete") {

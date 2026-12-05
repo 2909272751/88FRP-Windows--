@@ -13,6 +13,13 @@ test("旧 Windows 服务的无前缀 DPAPI 凭据能直接读取，不误走 Sec
   assert.equal(await new WindowsCredentialStore().unprotect(value), "legacy-raw-fixture");
 });
 
+test("本机 DPAPI 凭据使用 machine 前缀保存后可再次读取", { skip: process.platform !== "win32" }, async () => {
+  const credentials = new WindowsCredentialStore();
+  const encrypted = await credentials.protect("cloudflare-token-fixture");
+  assert.match(encrypted, /^machine:/);
+  assert.equal(await credentials.unprotect(encrypted), "cloudflare-token-fixture");
+});
+
 test("升级预检通过保存端口请求正常退出，并保留隧道恢复状态", { skip: process.platform !== "win32" }, () => {
   const output = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
     $ErrorActionPreference='Stop'

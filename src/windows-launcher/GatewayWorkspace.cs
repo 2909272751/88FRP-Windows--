@@ -1407,7 +1407,7 @@ internal sealed partial class MainWindow
     private Border BuildPortalServiceCard(Dictionary<string, object> service, int index)
     {
         string title = GatewayDisplayTitle(service);
-        string url = NativeClient.GetString(service, "url");
+        string url = GatewayPrimaryServiceEndpoint(service);
         string tag = GatewayDisplayTag(service);
         string description = GatewayDisplayDescription(service);
         bool offline = GatewayServiceOffline(service);
@@ -1451,18 +1451,9 @@ internal sealed partial class MainWindow
         {
             copy.Children.Add(new TextBlock { Text = description, Foreground = MutedBrush, FontSize = 11, TextWrapping = TextWrapping.Wrap, MaxHeight = 34, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 5, 0, 0) });
         }
-        TextBlock address = new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(url) ? "链接尚未生成" : url,
-            Foreground = canOpen ? AccentTextBrush : MutedBrush,
-            FontSize = 11,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Cursor = canOpen ? Cursors.Hand : Cursors.Arrow,
-            Margin = new Thickness(0, 8, 0, 10),
-            ToolTip = string.IsNullOrWhiteSpace(url) ? "" : url
-        };
-        if (canOpen) address.MouseLeftButtonUp += delegate { OpenGatewayUrl(url); };
-        copy.Children.Add(address);
+        StackPanel routes = BuildGatewayServiceRouteStack(service, true);
+        routes.Margin = new Thickness(0, 7, 0, 10);
+        copy.Children.Add(routes);
         StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal };
         copy.Children.Add(actions);
         Button open = PrimaryButton("打开", AccentBrush);
@@ -1562,9 +1553,8 @@ internal sealed partial class MainWindow
         bool isTcp = NativeClient.GetString(service, "kind") == "tcp";
         bool direct = isUdp || isTcp;
         string title = GatewayDisplayTitle(service);
-        string url = NativeClient.GetString(service, isTcp ? "tcpEndpoint" : isUdp ? "endpoint" : "url");
+        string url = GatewayPrimaryServiceEndpoint(service);
         string tag = GatewayDisplayTag(service);
-        string name = NativeClient.GetString(service, "name");
         string description = GatewayDisplayDescription(service);
         bool offline = GatewayServiceOffline(service);
         bool online = GatewayServiceOnline(service);
@@ -1603,15 +1593,10 @@ internal sealed partial class MainWindow
         }
         string meta = direct
             ? "公网端口 " + NativeClient.GetInt(service, "remotePort")
-            : "访问地址 " + name + "." + (CurrentGatewayDomain() == "" ? "设备域名" : CurrentGatewayDomain());
+            : "自动双栈 · IPv6 专用 · IPv4 专用";
         copy.Children.Add(new TextBlock { Text = meta, Foreground = MutedBrush, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0) });
+        copy.Children.Add(BuildGatewayServiceRouteStack(service, enabled));
         if (!string.IsNullOrWhiteSpace(description)) copy.Children.Add(new TextBlock { Text = description, Foreground = MutedBrush, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
-        if (!string.IsNullOrWhiteSpace(url))
-        {
-            TextBlock address = new TextBlock { Text = url, Foreground = canOpen ? AccentTextBrush : MutedBrush, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 6, 20, 0), Cursor = canOpen ? Cursors.Hand : Cursors.Arrow };
-            if (canOpen) address.MouseLeftButtonUp += delegate { OpenGatewayUrl(url); };
-            copy.Children.Add(address);
-        }
         StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 9, 0, 0) };
         Grid.SetRow(actions, 1);
         grid.Children.Add(actions);
@@ -1648,6 +1633,113 @@ internal sealed partial class MainWindow
         toggle.Click += async delegate { await ToggleGatewayServiceAsync(service); };
         actions.Children.Add(toggle);
         return card;
+    }
+
+    private static string GatewayPrimaryServiceEndpoint(Dictionary<string, object> service)
+    {
+        Dictionary<string, object> endpoints = NativeClient.AsDict(service.ContainsKey("endpoints") ? service["endpoints"] : null);
+        string auto = NativeClient.GetString(endpoints, "auto");
+        if (!string.IsNullOrWhiteSpace(auto)) return auto;
+        string kind = NativeClient.GetString(service, "kind");
+        if (kind == "tcp") return NativeClient.GetString(service, "tcpEndpoint");
+        if (kind == "udp") return NativeClient.GetString(service, "endpoint");
+        return NativeClient.GetString(service, "url");
+    }
+
+    private static bool GatewayServiceRouteAvailable(Dictionary<string, object> availability, string family)
+    {
+        if (availability == null || !availability.ContainsKey(family)) return true;
+        object value = availability[family];
+        return !(value is bool) || (bool)value;
+    }
+
+    private StackPanel BuildGatewayServiceRouteStack(Dictionary<string, object> service, bool enabled)
+    {
+        bool http = NativeClient.GetString(service, "kind") == "http";
+        Dictionary<string, object> endpoints = NativeClient.AsDict(service.ContainsKey("endpoints") ? service["endpoints"] : null);
+        Dictionary<string, object> availability = NativeClient.AsDict(service.ContainsKey("availability") ? service["availability"] : null);
+        string[][] routes = new[]
+        {
+            new[] { "auto", "自动", "双栈" },
+            new[] { "ipv6", "IPv6", "专用" },
+            new[] { "ipv4", "IPv4", "备用" },
+        };
+        StackPanel stack = new StackPanel { Margin = new Thickness(0, 7, 0, 0) };
+        foreach (string[] route in routes)
+        {
+            string family = route[0];
+            string endpoint = NativeClient.GetString(endpoints, family);
+            if (family == "auto" && string.IsNullOrWhiteSpace(endpoint)) endpoint = GatewayPrimaryServiceEndpoint(service);
+            bool published = enabled && GatewayServiceRouteAvailable(availability, family) && !string.IsNullOrWhiteSpace(endpoint);
+            string unavailableText = !enabled
+                ? "启用后生成"
+                : string.IsNullOrWhiteSpace(endpoint)
+                    ? family == "ipv6"
+                        ? "尚未检测到公网 IPv6"
+                        : family == "ipv4" ? "IPv4 备用线路尚未就绪" : "等待生成公网地址"
+                    : "尚未发布";
+            Border row = new Border
+            {
+                Background = SurfaceBrush,
+                BorderBrush = UiBorderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(8, 4, 3, 4),
+                Margin = new Thickness(0, 0, 0, family == "ipv4" ? 0 : 4)
+            };
+            Grid layout = new Grid();
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(43) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBlock label = new TextBlock
+            {
+                Text = route[1],
+                Foreground = family == "ipv6" ? AccentGreenBrush : family == "auto" ? AccentTextBrush : MutedBrush,
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            layout.Children.Add(label);
+            TextBlock address = new TextBlock
+            {
+                Text = published ? endpoint : unavailableText,
+                Foreground = published ? TextBrush : MutedBrush,
+                FontSize = 10.5,
+                FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = endpoint,
+                Cursor = published ? Cursors.Hand : Cursors.Arrow
+            };
+            Grid.SetColumn(address, 1);
+            layout.Children.Add(address);
+            Button copy = new Button
+            {
+                Content = "复制",
+                Height = 23,
+                MinWidth = 36,
+                Padding = new Thickness(3, 0, 3, 0),
+                FontSize = 9.5,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = published ? MutedBrush : UiBorderBrush,
+                IsEnabled = published
+            };
+            Grid.SetColumn(copy, 2);
+            layout.Children.Add(copy);
+            if (published)
+            {
+                copy.Click += delegate { CopyGatewayText(endpoint, route[1] + "地址已复制。"); };
+                address.MouseLeftButtonUp += delegate
+                {
+                    if (http && GatewayUrlUsable(endpoint)) OpenGatewayUrl(endpoint);
+                    else CopyGatewayText(endpoint, route[1] + "地址已复制。");
+                };
+            }
+            row.Child = layout;
+            stack.Children.Add(row);
+        }
+        return stack;
     }
 
     private static string GatewayDisplayTitle(Dictionary<string, object> service)

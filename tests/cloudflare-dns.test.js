@@ -138,3 +138,72 @@ test("备注或域名范围不匹配时绝不删除旧记录", async () => {
   assert.equal(result.cleanupSkipped.length, 1);
   assert.deepEqual(result.managedRecordIds, {});
 });
+
+test("服务停用或删除后清理对应专用 AAAA，并保留手工记录", async () => {
+  const serviceId = "cf4440c0-d704-49a0-ae5b-e185afc952c1";
+  const serviceKey = `http:${serviceId}:v6`;
+  const deleted = [];
+  const records = {
+    "root-a": {
+      id: "root-a",
+      type: "A",
+      name: "xps.example.com",
+      content: "203.0.113.7",
+      ttl: 60,
+      proxied: false,
+      comment: MANAGED_DNS_COMMENT,
+    },
+    "service-aaaa": {
+      id: "service-aaaa",
+      type: "AAAA",
+      name: "alist-v6.xps.example.com",
+      content: "2408:8207::1",
+      ttl: 60,
+      proxied: false,
+      comment: MANAGED_DNS_COMMENT,
+    },
+    "manual-aaaa": {
+      id: "manual-aaaa",
+      type: "AAAA",
+      name: "manual.xps.example.com",
+      content: "2408:8207::2",
+      ttl: 60,
+      proxied: false,
+      comment: "",
+    },
+  };
+  const service = new CloudflareDnsService({
+    fetchImpl: async (url, options) => {
+      const parsed = new URL(url);
+      if (options.method === "GET" && parsed.pathname === "/client/v4/zones/zone-id/dns_records") {
+        const type = parsed.searchParams.get("type");
+        const name = parsed.searchParams.get("name");
+        return jsonResponse(Object.values(records).filter((item) => item.type === type && item.name === name));
+      }
+      if (options.method === "GET" && parsed.pathname.startsWith("/client/v4/zones/zone-id/dns_records/")) {
+        return jsonResponse(records[parsed.pathname.split("/").pop()]);
+      }
+      if (options.method === "DELETE") {
+        deleted.push(parsed.pathname.split("/").pop());
+        return jsonResponse({ id: deleted.at(-1) });
+      }
+      throw new Error(`Unexpected request: ${options.method} ${parsed.pathname}`);
+    },
+  });
+
+  const result = await service.syncRecords({
+    token: "token",
+    zoneId: "zone-id",
+    desiredRecords: [desiredRecord("root-a", "A", "xps.example.com", "203.0.113.7")],
+    managedRecordIds: { "root-a": "root-a", [serviceKey]: "service-aaaa", "manual-key": "manual-aaaa" },
+    managedRecordMeta: {
+      [serviceKey]: { name: "alist-v6.xps.example.com", type: "AAAA" },
+      "manual-key": { name: "manual.xps.example.com", type: "AAAA" },
+    },
+    allowedNames: ["xps.example.com", "*.xps.example.com"],
+  });
+
+  assert.deepEqual(deleted, ["service-aaaa"]);
+  assert.deepEqual(result.managedRecordIds, { "root-a": "root-a" });
+  assert.equal(result.cleanupSkipped.some((item) => item.key === "manual-key"), false);
+});

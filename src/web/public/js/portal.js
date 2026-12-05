@@ -109,6 +109,10 @@
       line.className = `skeleton-line ${className}`;
       body.appendChild(line);
     }
+    const routes = document.createElement("span");
+    routes.className = "skeleton-routes";
+    routes.append(document.createElement("span"), document.createElement("span"), document.createElement("span"));
+    body.appendChild(routes);
     card.append(icon, body);
     return card;
   }
@@ -432,17 +436,29 @@
   }
 
   function createServiceCard(service) {
-    const href = safeUrl(service?.url);
-    if (!href) return null;
+    const endpoints = service?.endpoints && typeof service.endpoints === "object"
+      ? service.endpoints
+      : { auto: service?.url || "", ipv6: "", ipv4: "" };
+    const availability = service?.availability && typeof service.availability === "object"
+      ? service.availability
+      : {};
+    const routes = [
+      { family: "auto", label: "自动", href: safeUrl(endpoints.auto) },
+      { family: "ipv6", label: "IPv6", href: safeUrl(endpoints.ipv6) },
+      { family: "ipv4", label: "IPv4", href: safeUrl(endpoints.ipv4) },
+    ].map((route) => ({
+      ...route,
+      available: route.href && availability[route.family] !== false,
+    }));
+    if (!routes.some((route) => route.available)) return null;
 
     const meta = SERVICE_META[service.name] || {};
     const title = meta.title || cleanTitle(service.title) || service.name || "网页服务";
     const tag = meta.tag || normalizeTag(service.tag);
     const description = meta.description || cleanDescription(service.description);
 
-    const card = document.createElement("a");
-    card.className = "card";
-    card.href = href;
+    const card = document.createElement("article");
+    card.className = "card service-card";
     card.setAttribute("aria-label", `${title}，${tag}`);
 
     const icon = document.createElement("div");
@@ -466,10 +482,38 @@
       body.appendChild(paragraph);
     }
 
-    const arrow = document.createElement("span");
-    arrow.className = "arrow";
-    arrow.innerHTML = ICONS.arrow;
-    card.append(icon, body, arrow);
+    const routeList = document.createElement("div");
+    routeList.className = "service-routes";
+    for (const route of routes) {
+      const item = document.createElement("div");
+      item.className = `service-route is-${route.family}${route.available ? "" : " is-unavailable"}`;
+      const link = document.createElement(route.available ? "a" : "span");
+      link.className = "service-route-link";
+      if (route.available) {
+        link.href = route.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.title = route.href;
+      }
+      const label = document.createElement("strong");
+      label.textContent = route.label;
+      const detail = document.createElement("small");
+      detail.textContent = route.available ? endpointHost(route.href) : "未就绪";
+      link.append(label, detail);
+      item.appendChild(link);
+      if (route.available) {
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "service-route-copy";
+        copy.textContent = "复制";
+        copy.setAttribute("aria-label", `复制 ${route.label} 地址`);
+        copy.addEventListener("click", () => copyText(route.href, copy));
+        item.appendChild(copy);
+      }
+      routeList.appendChild(item);
+    }
+    body.appendChild(routeList);
+    card.append(icon, body);
     return card;
   }
 
@@ -530,6 +574,14 @@
       return ["http:", "https:"].includes(url.protocol) ? url.href : "";
     } catch {
       return "";
+    }
+  }
+
+  function endpointHost(value) {
+    try {
+      return new URL(String(value || "")).host || String(value || "");
+    } catch {
+      return String(value || "");
     }
   }
 

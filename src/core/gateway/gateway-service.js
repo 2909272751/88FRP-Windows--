@@ -24,6 +24,7 @@ const {
   buildSummary,
   clone,
   desiredDnsRecords,
+  endpointAvailability,
   formatHostPort,
   isGlobalIPv6,
   lineDomain,
@@ -36,12 +37,10 @@ const {
   nowIso,
   publicEndpointUrls,
   redactSensitive,
-  serviceUrl,
+  serviceEndpointUrls,
   slugifyServiceName,
   sameDnsTarget,
   sshEndpointUrls,
-  tcpEndpoint,
-  udpEndpoint,
   uniqueServiceName,
   validateServiceSet,
 } = require("./gateway-model");
@@ -272,15 +271,18 @@ class GatewayService {
     ]);
     const services = [];
     const relayStatus = this.relays.getStatus();
+    const availability = endpointAvailability(state);
     for (const [index, service] of state.services.entries()) {
-      const url = serviceUrl(state, service);
+      const endpoints = serviceEndpointUrls(state, service);
       const relay = relayStatus.find((item) => item.id === `udp:${service.id}`) || null;
       const tcpRelay = relayStatus.find((item) => item.id === `tcp:${service.id}`) || null;
       services.push({
         ...service,
-        url,
-        endpoint: udpEndpoint(state, service),
-        tcpEndpoint: tcpEndpoint(state, service),
+        url: service.kind === "http" ? endpoints.auto : "",
+        endpoint: service.kind === "udp" ? endpoints.auto : "",
+        tcpEndpoint: service.kind === "tcp" ? endpoints.auto : "",
+        endpoints,
+        availability,
         target: formatHostPort(service.localHost, service.localPort),
         online: serviceOnline[index],
         relay: service.kind === "tcp" ? tcpRelay : relay,
@@ -426,6 +428,7 @@ class GatewayService {
   async getPublicPortal({ remoteAddress = "", host = "" } = {}) {
     const state = this.readState();
     const runtime = this.gatewayStore.readRuntime();
+    const availability = endpointAvailability(state);
     return {
       initialized: state.initialized,
       deviceName: state.device.name || "本机设备",
@@ -436,13 +439,18 @@ class GatewayService {
       remoteAccess: this.buildPublicRemoteAccess(state, runtime),
       services: state.services
         .filter((service) => service.kind === "http" && service.enabled)
-        .map((service) => ({
-          name: service.name,
-          title: service.title,
-          tag: service.tag,
-          description: service.description,
-          url: serviceUrl(state, service),
-        })),
+        .map((service) => {
+          const endpoints = serviceEndpointUrls(state, service);
+          return {
+            name: service.name,
+            title: service.title,
+            tag: service.tag,
+            description: service.description,
+            url: endpoints.auto,
+            endpoints,
+            availability,
+          };
+        }),
       adminUrl: state.device.domain
         ? `https://admin.${state.device.domain}${state.device.gatewayPort === 443 ? "" : `:${state.device.gatewayPort}`}/`
         : "",
@@ -910,12 +918,24 @@ class GatewayService {
         await this.applyFrpcState(next);
       }
       this.saveState(next);
+      if (next.device.domain && next.cloudflare.encryptedToken) {
+        await this.syncDns({ force: true, reason: "service-change" }).catch(async (error) => {
+          warnings.push(`域名解析：${error.message}`);
+          await this.gatewayStore.appendAudit("cloudflare.dns.sync", "failed", {
+            reason: "service-change",
+            error: error.message,
+          });
+        });
+      }
     } catch (error) {
       await this.restoreProcessState(before);
       await this.gatewayStore.appendAudit("gateway.service.change", "failed", {
         error: error.message,
       });
       throw error;
+    }
+    if (warnings.length) {
+      await this.gatewayStore.appendAudit("gateway.service.change", "partial", { warnings });
     }
     return warnings;
   }
@@ -1078,6 +1098,16 @@ class GatewayService {
       ipv6,
     };
     if (!force && sameDnsTarget(state.cloudflare.lastTarget, target) && !state.cloudflare.lastError) {
+      const checkedAt = nowIso();
+      this.gatewayStore.saveRuntime({
+        scheduler: {
+          lastTickAt: checkedAt,
+          lastSuccessAt: checkedAt,
+          lastError: "",
+          ipv6Address: ipv6,
+          nodeIpv4: ipv4,
+        },
+      });
       return { skipped: true, reason: "unchanged", target };
     }
     const desired = desiredDnsRecords(state, {
@@ -1098,12 +1128,20 @@ class GatewayService {
       `v4.${domain}`,
       `ssh-v6.${domain}`,
       `ssh-v4.${domain}`,
+      ...state.services
+        .filter((service) => service.kind === "http" && service.enabled)
+        .flatMap((service) => [
+          `${service.name}.${domain}`,
+          `${service.name}-v6.${domain}`,
+          `${service.name}-v4.${domain}`,
+        ]),
     ]);
     const result = await this.dns.syncRecords({
       token,
       zoneId: state.cloudflare.zoneId,
       desiredRecords: desired,
       managedRecordIds: state.cloudflare.managedRecordIds,
+      managedRecordMeta: state.cloudflare.managedRecordMeta,
       allowedNames: cleanupNames,
     });
     const now = nowIso();
@@ -1119,6 +1157,7 @@ class GatewayService {
       cleanupSkipped: (result.cleanupSkipped || []).length,
     };
     latest.cloudflare.managedRecordIds = result.managedRecordIds;
+    latest.cloudflare.managedRecordMeta = result.managedRecordMeta || {};
     latest.cloudflare.lastError = groupCloudflareWarning(result.conflicts);
     this.saveState(latest);
     this.gatewayStore.saveRuntime({
@@ -1171,8 +1210,9 @@ class GatewayService {
       return await this.credentialStore.unprotect(state.cloudflare.encryptedToken, {
         rawDpapi: !state.cloudflare.encryptedToken.startsWith("machine:"),
       });
-    } catch {
-      throw new Error("Cloudflare 凭据无法解密，请重新授权 Token。");
+    } catch (error) {
+      this.logger?.warn?.(`Cloudflare 凭据读取失败，后台将继续重试：${error.message}`);
+      throw new Error("Cloudflare 凭据暂时无法读取，后台会自动重试；如持续失败，请重新授权 Token。");
     }
   }
 

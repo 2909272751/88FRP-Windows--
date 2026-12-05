@@ -10,7 +10,9 @@ const {
   normalizeService,
   normalizeSsh,
   normalizeState,
+  serviceEndpointUrls,
   udpEndpoint,
+  validateServiceSet,
 } = require("../src/core/gateway/gateway-model");
 const { buildRelayPlan } = require("../src/core/gateway/relay-manager");
 
@@ -112,7 +114,7 @@ test("Caddy 对每个反代都删除伪造的桌面请求头", () => {
   assert.equal(stripCount, proxyCount);
   assert.match(caddyfile, /https:\/\/xps\.example\.com:7777, https:\/\/\*\.xps\.example\.com:7777/);
   assert.match(caddyfile, /@admin host admin\.xps\.example\.com/);
-  assert.match(caddyfile, /host alist\.xps\.example\.com/);
+  assert.match(caddyfile, /host alist\.xps\.example\.com alist-v4\.xps\.example\.com alist-v6\.xps\.example\.com/);
   assert.doesNotMatch(caddyfile, /resolvers 1\.1\.1\.1/);
 });
 
@@ -147,6 +149,43 @@ test("SSH/UDP 中继计划覆盖 IPv6 直连与 IPv4 兜底", () => {
   assert.equal(relays[1].publicPort, 27015);
   assert.equal(relays[1].proxyFrp, false);
   assert.equal(udpEndpoint(state, state.services[1]), "xps.example.com:27015");
+});
+
+test("网页与直连服务都生成自动、IPv6、IPv4 三条地址", () => {
+  const state = sampleState();
+  const http = state.services.find((item) => item.kind === "http");
+  assert.deepEqual(serviceEndpointUrls(state, http), {
+    auto: "https://alist.xps.example.com:7777/",
+    ipv6: "https://alist-v6.xps.example.com:7777/",
+    ipv4: "https://alist-v4.xps.example.com:7777/",
+  });
+  assert.deepEqual(serviceEndpointUrls(state, state.services[1]), {
+    auto: "xps.example.com:27015",
+    ipv6: "v6.xps.example.com:27015",
+    ipv4: "v4.xps.example.com:27015",
+  });
+});
+
+test("网页服务专用地址冲突与过长子域名会在保存前被拒绝", () => {
+  const state = sampleState();
+  state.services.push(normalizeService({
+    kind: "http",
+    name: "alist-v4",
+    localPort: 8080,
+    enabled: true,
+  }));
+  assert.throws(
+    () => validateServiceSet(state),
+    /alist-v4\.xps\.example\.com|冲突/
+  );
+
+  const longName = { ...state, services: [normalizeService({
+    kind: "http",
+    name: "a".repeat(61),
+    localPort: 8080,
+    enabled: true,
+  })] };
+  assert.throws(() => validateServiceSet(longName), /最多使用 60 个字符/);
 });
 
 test("frpc 配置优先使用 88FRP 账号里真实存在的隧道 ID", () => {
@@ -233,10 +272,12 @@ test("DNS 生成双栈主域、专用 v6/v4 与 SSH 记录", () => {
       "A *.xps.example.com",
       "A v4.xps.example.com",
       "A ssh-v4.xps.example.com",
+      "A alist-v4.xps.example.com",
       "AAAA xps.example.com",
       "AAAA *.xps.example.com",
       "AAAA v6.xps.example.com",
       "AAAA ssh-v6.xps.example.com",
+      "AAAA alist-v6.xps.example.com",
     ]
   );
   assert.equal(records.every((item) => item.proxied === false), true);

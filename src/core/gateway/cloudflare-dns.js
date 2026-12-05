@@ -13,11 +13,18 @@ const MANAGED_DNS_KEYS = new Set([
   "v6-aaaa",
   "ssh-v6-aaaa",
 ]);
+const MANAGED_SERVICE_DNS_KEY = /^http:([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}):(v4|v6)$/i;
 
 function managedTypeForKey(key) {
   if (["root-a", "wildcard-a", "v4-a", "ssh-v4-a"].includes(key)) return "A";
   if (["root-aaaa", "wildcard-aaaa", "v6-aaaa", "ssh-v6-aaaa"].includes(key)) return "AAAA";
+  const service = MANAGED_SERVICE_DNS_KEY.exec(String(key || ""));
+  if (service) return service[2].toLowerCase() === "v4" ? "A" : "AAAA";
   return "";
+}
+
+function isManagedDnsKey(key) {
+  return MANAGED_DNS_KEYS.has(key) || Boolean(MANAGED_SERVICE_DNS_KEY.test(String(key || "")));
 }
 
 function normalizeRecordName(value) {
@@ -177,6 +184,25 @@ class CloudflareDnsService {
         managed: true,
       };
     }
+    if (!sameContent && managedRecordIds[desired.key]) {
+      const previous = await this.getRecord(token, zoneId, managedRecordIds[desired.key]);
+      if (previous
+        && isManagedDnsRecord(previous)
+        && String(previous.type || "").toUpperCase() === desired.type) {
+        const updated = await this.request(
+          token,
+          "PATCH",
+          `/zones/${zoneId}/dns_records/${previous.id}`,
+          desiredBody(desired)
+        );
+        return {
+          key: desired.key,
+          action: "updated",
+          recordId: updated?.id || previous.id,
+          managed: true,
+        };
+      }
+    }
     if (sameContent) {
       return {
         key: desired.key,
@@ -213,10 +239,15 @@ class CloudflareDnsService {
     zoneId,
     desiredKeys,
     managedRecordIds = {},
+    managedRecordMeta = {},
     allowedNames = [],
   }) {
     const keep = new Set(desiredKeys || []);
     const allowed = new Set((allowedNames || []).map(normalizeRecordName).filter(Boolean));
+    for (const [key, meta] of Object.entries(managedRecordMeta || {})) {
+      const name = normalizeRecordName(meta?.name);
+      if (name && managedTypeForKey(key) === String(meta?.type || "").toUpperCase()) allowed.add(name);
+    }
     const results = [];
     const skipped = [];
     if (!allowed.size) {
@@ -229,7 +260,7 @@ class CloudflareDnsService {
     }
 
     for (const [key, recordId] of Object.entries(managedRecordIds || {})) {
-      if (keep.has(key) || !recordId || !MANAGED_DNS_KEYS.has(key)) continue;
+      if (keep.has(key) || !recordId || !isManagedDnsKey(key)) continue;
       const expectedType = managedTypeForKey(key);
       const record = await this.getRecord(token, zoneId, recordId);
       if (!record) {
@@ -265,14 +296,19 @@ class CloudflareDnsService {
     zoneId,
     desiredRecords,
     managedRecordIds = {},
+    managedRecordMeta = {},
     allowedNames = [],
   }) {
     const results = [];
     const nextManagedIds = {};
+    const nextManagedMeta = {};
     for (const desired of desiredRecords) {
       const result = await this.ensureRecord(token, zoneId, desired, managedRecordIds);
       results.push(result);
-      if (result.managed && result.recordId) nextManagedIds[result.key] = result.recordId;
+      if (result.managed && result.recordId) {
+        nextManagedIds[result.key] = result.recordId;
+        nextManagedMeta[result.key] = { name: desired.fqdn, type: desired.type };
+      }
     }
     const conflicts = results.filter((item) => item.action === "conflict");
     const cleanup = await this.cleanupStaleRecords({
@@ -280,6 +316,7 @@ class CloudflareDnsService {
       zoneId,
       desiredKeys: desiredRecords.map((item) => item.key),
       managedRecordIds,
+      managedRecordMeta,
       allowedNames,
     });
     results.push(...cleanup.results);
@@ -289,6 +326,7 @@ class CloudflareDnsService {
       results,
       cleanupSkipped: cleanup.skipped,
       managedRecordIds: nextManagedIds,
+      managedRecordMeta: nextManagedMeta,
     };
   }
 }
@@ -309,6 +347,7 @@ module.exports = {
   CloudflareDnsService,
   desiredBody,
   friendlyCloudflareError,
+  isManagedDnsKey,
   managedTypeForKey,
   normalizeRecordName,
 };

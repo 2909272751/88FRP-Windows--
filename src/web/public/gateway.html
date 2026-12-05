@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#f6f7f9">
   <title>88FRP 统一入口</title>
   <link rel="stylesheet" href="/css/lucide.css">
-  <link rel="stylesheet" href="/css/style.css?v=3.7.1">
-  <link rel="stylesheet" href="/css/gateway5.css?v=3.7.1">
+  <link rel="stylesheet" href="/css/style.css?v=3.8.0">
+  <link rel="stylesheet" href="/css/gateway5.css?v=3.8.0">
 </head>
 <body class="gateway-page">
   <div class="app-backdrop"></div>
@@ -46,7 +46,7 @@
         <button class="rail-link" id="btnLogout" type="button">
           <i class="icon-log-out" aria-hidden="true"></i><span>退出登录</span>
         </button>
-        <span class="rail-version">v3.7.1</span>
+        <span class="rail-version">v3.8.0</span>
         <a class="rail-link rail-link-hidden" id="railPortalLink" href="/portal" target="_blank" rel="noopener" hidden>公开导航</a>
       </div>
     </aside>
@@ -292,13 +292,13 @@
             <header class="g36-page-head">
               <div>
                 <h1>服务</h1>
-                <p>网页服务会自动出现在公开导航页；远程桌面和 SSH 在“远程访问”中统一管理。</p>
+                <p>每个服务自动生成双栈、IPv6 专用和 IPv4 专用三条地址；远程桌面与 SSH 在“远程访问”中统一管理。</p>
               </div>
               <button class="g35-primary-button" id="btnAddService" type="button"><i class="icon-plus" aria-hidden="true"></i><span>添加服务</span></button>
             </header>
 
             <div class="g35-toolbar">
-              <div class="g35-toolbar-copy"><span>新增网页服务只需填写本机端口，域名与 HTTPS 自动配置。</span><code id="serviceUrlExample" hidden></code></div>
+              <div class="g35-toolbar-copy"><span>新增网页服务只需填写本机端口，三条地址、域名与 HTTPS 会自动配置。</span><code id="serviceUrlExample" hidden></code></div>
               <span class="status-chip" id="serviceCountChip">0 个服务</span>
             </div>
 
@@ -573,7 +573,7 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/js/api.js?v=3.7.1"></script>
-  <script src="/js/gateway.js?v=3.7.1" defer></script>
+  <script src="/js/api.js?v=3.8.0"></script>
+  <script src="/js/gateway.js?v=3.8.0" defer></script>
 </body>
 </html>

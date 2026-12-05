@@ -44,6 +44,7 @@ const DEFAULT_STATE = {
     lastTarget: null,
     lastSummary: null,
     managedRecordIds: {},
+    managedRecordMeta: {},
   },
   settings: {
     dnsCheckIntervalMs: MIN_DNS_CHECK_INTERVAL_MS,
@@ -268,6 +269,9 @@ function normalizeState(raw) {
       managedRecordIds: cloudflare.managedRecordIds && typeof cloudflare.managedRecordIds === "object"
         ? cloudflare.managedRecordIds
         : {},
+      managedRecordMeta: cloudflare.managedRecordMeta && typeof cloudflare.managedRecordMeta === "object"
+        ? cloudflare.managedRecordMeta
+        : {},
     },
     settings: {
       ...settings,
@@ -282,11 +286,23 @@ function normalizeState(raw) {
 
 function validateServiceSet(state, { adminPort = DEFAULT_ADMIN_PORT } = {}) {
   const names = new Set();
+  const publicHosts = new Set();
   const udpPorts = new Set();
   const tcpPorts = new Set();
   for (const service of state.services) {
     if (names.has(service.name)) throw new Error(`子域名 ${service.name} 已被其他服务使用。`);
     names.add(service.name);
+    if (service.kind === "http") {
+      if (service.name.length > 60) {
+        throw new Error(`服务「${service.title}」的子域名过长，网页服务最多使用 60 个字符，以便生成 IPv4 和 IPv6 专用地址。`);
+      }
+      for (const host of [service.name, `${service.name}-v4`, `${service.name}-v6`]) {
+        if (publicHosts.has(host)) {
+          throw new Error(`网页服务生成的地址 ${host} 与其他服务冲突，请修改子域名。`);
+        }
+        publicHosts.add(host);
+      }
+    }
     if (service.kind === "http" && [state.device.gatewayPort, adminPort].includes(service.localPort)) {
       throw new Error(`服务「${service.title}」不能反向代理到统一入口或管理端口 ${service.localPort}，会形成回环。`);
     }
@@ -364,9 +380,43 @@ function publicEndpointUrls(state) {
 }
 
 function serviceUrl(state, service) {
-  if (!state.device.domain || service.kind !== "http" || !service.enabled) return "";
-  const port = state.device.gatewayPort === 443 ? "" : `:${state.device.gatewayPort}`;
-  return `https://${service.name}.${state.device.domain}${port}/`;
+  return serviceEndpointUrls(state, service).auto;
+}
+
+function serviceHost(state, service, family = "auto") {
+  if (!state.device.domain || !service?.name || service.kind !== "http") return "";
+  if (family === "ipv6") return `${service.name}-v6.${state.device.domain}`;
+  if (family === "ipv4") return `${service.name}-v4.${state.device.domain}`;
+  return `${service.name}.${state.device.domain}`;
+}
+
+function serviceEndpointUrls(state, service) {
+  if (!state.device.domain || !service?.enabled) return { auto: "", ipv6: "", ipv4: "" };
+  if (service.kind === "http") {
+    const port = state.device.gatewayPort === 443 ? "" : `:${state.device.gatewayPort}`;
+    return {
+      auto: `https://${serviceHost(state, service, "auto")}${port}/`,
+      ipv6: `https://${serviceHost(state, service, "ipv6")}${port}/`,
+      ipv4: `https://${serviceHost(state, service, "ipv4")}${port}/`,
+    };
+  }
+  if (!["tcp", "udp"].includes(service.kind) || !service.remotePort) {
+    return { auto: "", ipv6: "", ipv4: "" };
+  }
+  return {
+    auto: `${state.device.domain}:${service.remotePort}`,
+    ipv6: `${lineDomain(state.device.domain, "ipv6")}:${service.remotePort}`,
+    ipv4: `${lineDomain(state.device.domain, "ipv4")}:${service.remotePort}`,
+  };
+}
+
+function endpointAvailability(state) {
+  const published = Boolean(state.device?.domain);
+  return {
+    auto: published,
+    ipv6: published && Boolean(state.cloudflare?.lastTarget?.ipv6),
+    ipv4: published && Boolean(state.cloudflare?.lastTarget?.ipv4),
+  };
 }
 
 function adminUrl(state) {
@@ -400,13 +450,13 @@ function sshEndpointUrls(state) {
 }
 
 function udpEndpoint(state, service) {
-  if (!state.device.domain || service.kind !== "udp" || !service.enabled || !service.remotePort) return "";
-  return `${state.device.domain}:${service.remotePort}`;
+  if (service.kind !== "udp") return "";
+  return serviceEndpointUrls(state, service).auto;
 }
 
 function tcpEndpoint(state, service) {
-  if (!state.device.domain || service.kind !== "tcp" || !service.enabled || !service.remotePort) return "";
-  return `${state.device.domain}:${service.remotePort}`;
+  if (service.kind !== "tcp") return "";
+  return serviceEndpointUrls(state, service).auto;
 }
 
 function caddyPath(value) {
@@ -468,7 +518,7 @@ function buildCaddyfile(state, {
 
   for (const service of state.services.filter((item) => item.kind === "http" && item.enabled)) {
     const matcher = `svc_${service.id.replace(/-/g, "_")}`;
-    lines.push(`\t\t@${matcher} host ${service.name}.${root}`);
+    lines.push(`\t\t@${matcher} host ${service.name}.${root} ${service.name}-v4.${root} ${service.name}-v6.${root}`);
     lines.push(`\t\thandle @${matcher} {`);
     lines.push(...indent(proxyBlock(service.localHost, service.localPort), 3));
     lines.push("\t\t}");
@@ -633,6 +683,17 @@ function desiredDnsRecords(state, { ipv4, ipv6, zoneName }) {
       proxied: false,
       comment: MANAGED_DNS_COMMENT,
     });
+    for (const service of state.services.filter((item) => item.kind === "http" && item.enabled)) {
+      records.push({
+        key: `http:${service.id}:v4`,
+        type: "A",
+        fqdn: `${service.name}-v4.${domain}`,
+        content: ipv4,
+        ttl,
+        proxied: false,
+        comment: MANAGED_DNS_COMMENT,
+      });
+    }
   }
   if (ipv6 && isGlobalIPv6(ipv6)) {
     records.push({
@@ -671,6 +732,17 @@ function desiredDnsRecords(state, { ipv4, ipv6, zoneName }) {
       proxied: false,
       comment: MANAGED_DNS_COMMENT,
     });
+    for (const service of state.services.filter((item) => item.kind === "http" && item.enabled)) {
+      records.push({
+        key: `http:${service.id}:v6`,
+        type: "AAAA",
+        fqdn: `${service.name}-v6.${domain}`,
+        content: ipv6,
+        ttl,
+        proxied: false,
+        comment: MANAGED_DNS_COMMENT,
+      });
+    }
   }
   return records;
 }
@@ -753,6 +825,7 @@ module.exports = {
   buildSummary,
   clone,
   desiredDnsRecords,
+  endpointAvailability,
   formatHostPort,
   isGlobalIPv6,
   isManagedDnsRecord,
@@ -769,6 +842,8 @@ module.exports = {
   publicEndpointUrls,
   redactSensitive,
   sameDnsTarget,
+  serviceEndpointUrls,
+  serviceHost,
   serviceUrl,
   sshEndpointUrls,
   slugifyServiceName,

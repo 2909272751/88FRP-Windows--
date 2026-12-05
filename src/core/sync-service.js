@@ -83,11 +83,17 @@ class SyncService {
     }
 
     const settings = await this.store.getSettings();
-    const url = instance.remoteUrl.replaceAll("{{secret}}", encodeURIComponent(instance.secretKey));
+    const baseUrl = instance.remoteUrl.replaceAll("{{secret}}", encodeURIComponent(instance.secretKey));
+    const url = new URL(baseUrl);
+    url.searchParams.set("_88frp_check", `${Date.now()}-${Math.random().toString(36).slice(2)}`);
     const response = await this.fetchImpl(url, {
       method: "GET",
+      cache: "no-store",
       headers: {
-        "User-Agent": "88frp-node/3.0.0",
+        "User-Agent": "88frp-node/3.8.0",
+        "Cache-Control": "no-cache, no-store, max-age=0",
+        Pragma: "no-cache",
+        Accept: "text/plain",
       },
       signal: AbortSignal.timeout(settings.apiTimeout),
     });

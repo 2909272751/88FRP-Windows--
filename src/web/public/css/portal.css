@@ -988,3 +988,153 @@ body::before {
     font-size: 11px;
   }
 }
+
+/* 3.8.0: one card, three explicit routes. */
+.card.service-card {
+  align-items: flex-start;
+  min-height: 166px;
+}
+
+.service-card .card-body {
+  display: flex;
+  min-height: 132px;
+  flex-direction: column;
+}
+
+.service-routes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+.service-route {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(8, 20, 35, .36);
+  transition: border-color .16s ease, background .16s ease;
+}
+
+.service-route.is-auto {
+  grid-column: 1 / -1;
+  border-color: rgba(120, 168, 255, .24);
+  background: rgba(74, 119, 210, .09);
+}
+
+.service-route.is-ipv6 {
+  border-color: rgba(56, 217, 245, .19);
+  background: rgba(8, 47, 60, .18);
+}
+
+.service-route.is-ipv4 {
+  border-color: rgba(244, 188, 95, .17);
+  background: rgba(67, 44, 12, .14);
+}
+
+.service-route:hover {
+  border-color: var(--line-strong);
+  background: rgba(148, 177, 210, .08);
+}
+
+.service-route.is-unavailable {
+  opacity: .58;
+}
+
+.service-route-link {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  color: #dce8f5;
+  text-decoration: none;
+}
+
+.service-route.is-auto .service-route-link { color: #dce8ff; }
+.service-route.is-ipv6 .service-route-link { color: #bdeeff; }
+.service-route.is-ipv4 .service-route-link { color: #f0d2a1; }
+.service-route.is-unavailable .service-route-link { color: var(--faint); }
+
+.service-route-link strong {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.service-route-link small {
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.service-route-copy {
+  flex: 0 0 auto;
+  min-width: 34px;
+  padding: 0 7px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--faint);
+  font-size: 10px;
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease;
+}
+
+.service-route-copy:hover,
+.service-route-copy.copied {
+  background: rgba(148, 177, 210, .08);
+  color: var(--text);
+}
+
+.card.skeleton {
+  min-height: 166px;
+}
+
+.skeleton-routes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+.skeleton-routes > span {
+  display: block;
+  height: 34px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, rgba(148, 177, 210, .05) 25%, rgba(148, 177, 210, .11) 50%, rgba(148, 177, 210, .05) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.45s linear infinite;
+}
+
+.skeleton-routes > span:first-child {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 760px) {
+  .card.service-card,
+  .card.skeleton {
+    min-height: 158px;
+  }
+
+  .service-card .card-body {
+    min-height: 124px;
+  }
+}
+
+@media (max-width: 380px) {
+  .service-route-copy {
+    min-width: 30px;
+    padding: 0 5px;
+    font-size: 9px;
+  }
+}

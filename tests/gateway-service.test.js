@@ -466,6 +466,28 @@ test("手动与定时 DNS 同步串行执行，不会并发写 Cloudflare", asyn
   });
 });
 
+test("地址未变化时也更新后台检查时间，避免界面显示为卡死", async () => {
+  await withService(async ({ service, fakes }) => {
+    const state = initializedState();
+    state.cloudflare.lastTarget = {
+      domain: "xps.example.com",
+      zoneName: "example.com",
+      ipv4: "203.0.113.7",
+      ipv6: "2408:8207:1234:5678:9abc:def0:1234:5678",
+    };
+    service.saveState(state);
+    const result = await service.syncDns({ force: false, reason: "test-unchanged" });
+    assert.equal(result.skipped, true);
+    assert.equal(result.reason, "unchanged");
+    assert.equal(fakes.dns.writes, 0);
+    const runtime = service.gatewayStore.readRuntime();
+    assert.ok(runtime.scheduler.lastTickAt);
+    assert.equal(runtime.scheduler.lastTickAt, runtime.scheduler.lastSuccessAt);
+    assert.equal(runtime.scheduler.lastError, "");
+    assert.equal(runtime.scheduler.nodeIpv4, "203.0.113.7");
+  });
+});
+
 test("旧状态缺少 Zone ID 时，DNS 同步会先自动恢复再写入", async () => {
   await withService(async ({ service, fakes }) => {
     const state = initializedState();
@@ -594,6 +616,89 @@ test("添加 TCP 远程桌面服务会同时更新 frpc 配置", async () => {
     const config = fakes.frpc.applied[fakes.frpc.applied.length - 1];
     assert.match(config, /localPort = 64540/);
     assert.match(config, /remotePort = 64540/);
+  });
+});
+
+test("添加网页服务会立即发布三条地址、更新 Caddy 并同步专用 DNS", async () => {
+  await withService(async ({ service, fakes }) => {
+    service.saveState(initializedState());
+    const caddyBefore = fakes.caddy.applied.length;
+    const result = await service.addService({
+      kind: "http",
+      name: "notes",
+      title: "笔记",
+      localHost: "127.0.0.1",
+      localPort: 8088,
+      enabled: true,
+    });
+
+    const added = result.overview.services.find((item) => item.id === result.service.id);
+    assert.deepEqual(added.endpoints, {
+      auto: "https://notes.xps.example.com:7777/",
+      ipv6: "https://notes-v6.xps.example.com:7777/",
+      ipv4: "https://notes-v4.xps.example.com:7777/",
+    });
+    assert.ok(fakes.caddy.applied.length > caddyBefore);
+    const caddy = fakes.caddy.applied[fakes.caddy.applied.length - 1];
+    assert.match(caddy, /host notes\.xps\.example\.com notes-v4\.xps\.example\.com notes-v6\.xps\.example\.com/);
+    assert.equal(fakes.dns.writes, 1);
+  });
+});
+
+test("总览与公开导航都为每个服务返回三条地址和线路状态", async () => {
+  await withService(async ({ service }) => {
+    const state = initializedState();
+    state.services = [
+      normalizeState({
+        ...state,
+        services: [{
+          kind: "http",
+          name: "alist",
+          title: "AList",
+          localHost: "127.0.0.1",
+          localPort: 5244,
+          enabled: true,
+        }],
+      }).services[0],
+      normalizeState({
+        ...state,
+        services: [{
+          kind: "tcp",
+          name: "rdp",
+          title: "远程桌面",
+          localHost: "127.0.0.1",
+          localPort: 3389,
+          remotePort: 64540,
+          enabled: true,
+        }],
+      }).services[0],
+    ];
+    state.cloudflare.lastTarget = {
+      domain: "xps.example.com",
+      ipv4: "203.0.113.7",
+      ipv6: "2408:8207:1234:5678:9abc:def0:1234:5678",
+      zoneName: "example.com",
+    };
+    service.saveState(state);
+
+    const overview = await service.getOverview({ includeHealth: false });
+    const http = overview.services.find((item) => item.kind === "http");
+    const tcp = overview.services.find((item) => item.kind === "tcp");
+    assert.deepEqual(http.endpoints, {
+      auto: "https://alist.xps.example.com:7777/",
+      ipv6: "https://alist-v6.xps.example.com:7777/",
+      ipv4: "https://alist-v4.xps.example.com:7777/",
+    });
+    assert.deepEqual(http.availability, { auto: true, ipv6: true, ipv4: true });
+    assert.deepEqual(tcp.endpoints, {
+      auto: "xps.example.com:64540",
+      ipv6: "v6.xps.example.com:64540",
+      ipv4: "v4.xps.example.com:64540",
+    });
+
+    const portal = await service.getPublicPortal({ host: "xps.example.com" });
+    assert.deepEqual(portal.services[0].endpoints, http.endpoints);
+    assert.deepEqual(portal.services[0].availability, http.availability);
   });
 });
 
