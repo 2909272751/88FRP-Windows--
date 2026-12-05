@@ -223,6 +223,17 @@ function initializedState() {
   });
 }
 
+const BASE_MANAGED_RECORD_IDS = Object.fromEntries([
+  "root-a",
+  "wildcard-a",
+  "v4-a",
+  "ssh-v4-a",
+  "root-aaaa",
+  "wildcard-aaaa",
+  "v6-aaaa",
+  "ssh-v6-aaaa",
+].map((key) => [key, `${key}-id`]));
+
 test("Cloudflare 授权在 Caddy 启动失败时恢复旧状态与旧进程配置", async () => {
   await withService(async ({ service, fakes }) => {
     service.saveState(initializedState());
@@ -475,6 +486,7 @@ test("地址未变化时也更新后台检查时间，避免界面显示为卡�
       ipv4: "203.0.113.7",
       ipv6: "2408:8207:1234:5678:9abc:def0:1234:5678",
     };
+    state.cloudflare.managedRecordIds = { ...BASE_MANAGED_RECORD_IDS };
     service.saveState(state);
     const result = await service.syncDns({ force: false, reason: "test-unchanged" });
     assert.equal(result.skipped, true);
@@ -485,6 +497,40 @@ test("地址未变化时也更新后台检查时间，避免界面显示为卡�
     assert.equal(runtime.scheduler.lastTickAt, runtime.scheduler.lastSuccessAt);
     assert.equal(runtime.scheduler.lastError, "");
     assert.equal(runtime.scheduler.nodeIpv4, "203.0.113.7");
+  });
+});
+
+test("升级后缺少服务专用 DNS 记录时会自动补齐", async () => {
+  await withService(async ({ service, fakes }) => {
+    const state = initializedState();
+    const serviceModel = normalizeState({
+      ...state,
+      services: [{
+        kind: "http",
+        name: "notes",
+        title: "笔记",
+        localHost: "127.0.0.1",
+        localPort: 8088,
+        enabled: true,
+      }],
+    }).services[0];
+    state.services = [serviceModel];
+    state.cloudflare.lastTarget = {
+      domain: "xps.example.com",
+      zoneName: "example.com",
+      ipv4: "203.0.113.7",
+      ipv6: "2408:8207:1234:5678:9abc:def0:1234:5678",
+    };
+    state.cloudflare.managedRecordIds = { ...BASE_MANAGED_RECORD_IDS };
+    service.saveState(state);
+
+    const result = await service.syncDns({ force: false, reason: "test-upgrade" });
+    assert.equal(result.skipped, false);
+    assert.equal(result.summary.desired, 10);
+    assert.equal(fakes.dns.writes, 1);
+    const saved = service.readState();
+    assert.ok(saved.cloudflare.managedRecordIds[`http:${serviceModel.id}:v4`]);
+    assert.ok(saved.cloudflare.managedRecordIds[`http:${serviceModel.id}:v6`]);
   });
 });
 
@@ -739,6 +785,37 @@ test("来源自动检查按间隔节流，到期后会再次检查", async () =>
     service.lastSourceCheckAt = Date.now() - 5_100;
     await service.refreshSourceIfDue(state);
     assert.equal(fakes.syncService.calls.length, 2);
+  });
+});
+
+test("来源自动检查从本轮开始计时，请求耗时不会额外推迟下一次检查", async () => {
+  await withService(async ({ service, fakes }) => {
+    service.saveState(initializedState());
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      const syncInstance = fakes.syncService.syncInstance.bind(fakes.syncService);
+      fakes.syncService.syncInstance = async (id, options) => {
+        const result = await syncInstance(id, options);
+        now += 2_500;
+        return result;
+      };
+
+      await service.refreshSourceIfDue(service.readState());
+      assert.equal(service.lastSourceCheckAt, now - 2_500);
+
+      now += 2_499;
+      const early = await service.refreshSourceIfDue(service.readState());
+      assert.equal(early.reason, "not-due");
+      assert.equal(fakes.syncService.calls.length, 1);
+
+      now += 1;
+      await service.refreshSourceIfDue(service.readState());
+      assert.equal(fakes.syncService.calls.length, 2);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });
 

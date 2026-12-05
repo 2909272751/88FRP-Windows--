@@ -41,7 +41,7 @@
 请在 GitHub Release 中下载：
 
 ```text
-88FRP-Windows-Setup-3.8.0.exe
+88FRP-Windows-Setup-3.8.1.exe
 88FRP-Windows.zip
 ```
 

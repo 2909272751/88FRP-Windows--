@@ -1009,7 +1009,7 @@ class GatewayService {
         },
       });
       this.sourceSyncFailure = null;
-      this.lastSourceCheckAt = Date.now();
+      if (!automatic) this.lastSourceCheckAt = Date.now();
       await this.gatewayStore.appendAudit(action, "success", {
         changed: result.changed,
         runtimeAction: result.runtimeAction,
@@ -1097,7 +1097,20 @@ class GatewayService {
       ipv4,
       ipv6,
     };
-    if (!force && sameDnsTarget(state.cloudflare.lastTarget, target) && !state.cloudflare.lastError) {
+    const desired = desiredDnsRecords(state, {
+      ipv4,
+      ipv6,
+      zoneName: state.cloudflare.zoneName,
+    });
+    if (!desired.length) throw new Error("没有可发布的 DNS 记录，请检查设备域名和网络。");
+    const managedRecordIds = state.cloudflare.managedRecordIds || {};
+    const allDesiredRecordsManaged = desired.every((item) => (
+      Object.prototype.hasOwnProperty.call(managedRecordIds, item.key) && managedRecordIds[item.key]
+    ));
+    if (!force
+      && allDesiredRecordsManaged
+      && sameDnsTarget(state.cloudflare.lastTarget, target)
+      && !state.cloudflare.lastError) {
       const checkedAt = nowIso();
       this.gatewayStore.saveRuntime({
         scheduler: {
@@ -1110,12 +1123,6 @@ class GatewayService {
       });
       return { skipped: true, reason: "unchanged", target };
     }
-    const desired = desiredDnsRecords(state, {
-      ipv4,
-      ipv6,
-      zoneName: state.cloudflare.zoneName,
-    });
-    if (!desired.length) throw new Error("没有可发布的 DNS 记录，请检查设备域名和网络。");
     const cleanupDomains = new Set(
       [state.device.domain, state.cloudflare.lastTarget?.domain]
         .map((value) => String(value || "").trim().toLowerCase())
