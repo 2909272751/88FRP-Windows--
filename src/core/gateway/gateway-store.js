@@ -201,6 +201,36 @@ class GatewayStore {
     catch { return ""; }
   }
 
+  readFrpcLogTail(maxBytes = 256 * 1024) {
+    let descriptor = null;
+    try {
+      const stat = fs.statSync(this.frpcLogPath);
+      const length = Math.max(0, Math.min(stat.size, Number(maxBytes) || 0));
+      if (!length) return "";
+      const buffer = Buffer.allocUnsafe(length);
+      descriptor = fs.openSync(this.frpcLogPath, "r");
+      let offset = 0;
+      while (offset < length) {
+        const bytesRead = fs.readSync(
+          descriptor,
+          buffer,
+          offset,
+          length - offset,
+          stat.size - length + offset
+        );
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      return buffer.subarray(0, offset).toString("utf8");
+    } catch {
+      return "";
+    } finally {
+      if (descriptor !== null) {
+        try { fs.closeSync(descriptor); } catch { /* Best effort. */ }
+      }
+    }
+  }
+
   writeFrpcConfig(contents) {
     return writeTextAtomicSync(this.frpcConfigPath, contents, {
       backupPaths: [`${this.frpcConfigPath}.previous`],

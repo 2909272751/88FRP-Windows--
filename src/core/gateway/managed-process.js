@@ -19,6 +19,7 @@ class ManagedProcess {
     env,
     store,
     logAppender,
+    onLog,
     spawnImpl = spawn,
     inspectProcess = inspectWindowsProcess,
     pidAlive = isPidAlive,
@@ -32,6 +33,7 @@ class ManagedProcess {
     this.env = env;
     this.store = store;
     this.logAppender = logAppender;
+    this.onLog = onLog;
     this.spawnImpl = spawnImpl;
     this.inspectProcess = inspectProcess;
     this.pidAlive = pidAlive;
@@ -73,6 +75,13 @@ class ManagedProcess {
       const text = redactSensitive(chunk.toString("utf8"));
       if (text.trim()) this.stderrTail = `${this.stderrTail}${text}`.slice(-4000);
       this.logAppender(text).catch(() => undefined);
+      if (typeof this.onLog === "function") {
+        try {
+          this.onLog(text);
+        } catch {
+          // Health reporting must never stop the managed process.
+        }
+      }
     };
     child.stdout?.on("data", capture);
     child.stderr?.on("data", capture);

@@ -308,7 +308,9 @@
     const frpc = overview.runtime?.frpc || {};
     if (!caddy.binary?.exists) warnings.push("网页访问组件尚未就绪，HTTPS 入口暂时无法启动。");
     if (caddy.status === "error" && caddy.lastError) warnings.push(`网页访问：${caddy.lastError}`);
-    if (frpc.status === "error" && frpc.lastError) warnings.push(`IPv4 备用通道：${frpc.lastError}`);
+    if (["error", "reconnecting"].includes(frpc.status) && frpc.lastError) {
+      warnings.push(`IPv4 备用通道：${frpc.lastError}`);
+    }
     if (!overview.source?.lastBaseConfigAvailable) warnings.push("后台连接需要刷新，IPv4 备用通道暂时不可用。");
     if (overview.cloudflare?.lastError) warnings.push(`域名地址同步：${overview.cloudflare.lastError}`);
     if (overview.device?.domain && !overview.cloudflare?.configured) warnings.push("尚未完成域名授权，HTTPS 证书暂时无法签发。");
@@ -656,7 +658,10 @@
       ? `远程与直连服务通道 ${readyRelays}/${relays.length} 就绪。`
       : "当前没有需要额外通道的服务。";
     setText(el.frpcError, frpc.lastError ? friendlyWarning(frpc.lastError) : `IPv4 网络会自动经 88FRP 节点访问；${relaySummary}`);
-    el.frpcRuntimeCard.classList.toggle("is-error", !frpc.binary?.exists || frpc.status === "error");
+    el.frpcRuntimeCard.classList.toggle(
+      "is-error",
+      !frpc.binary?.exists || ["error", "reconnecting"].includes(frpc.status)
+    );
     setText(el.sourceState, source.lastBaseConfigAvailable ? "配置可用" : "需要同步");
     setText(el.sourceName, source.migratedInstanceName ? friendlyDeviceName(source.migratedInstanceName) : (source.legacyInstanceId || "-"));
     setText(el.sourceConfig, source.lastBaseConfigAvailable ? "存在" : "不存在");
@@ -1046,6 +1051,9 @@
   function combinedRuntimeState(caddy, frpc) {
     if (caddy === "running" && frpc === "running") return "running";
     if (caddy === "error" || frpc === "error") return "error";
+    if (["starting", "reconnecting"].includes(caddy) || ["starting", "reconnecting"].includes(frpc)) {
+      return "starting";
+    }
     return "stopped";
   }
 

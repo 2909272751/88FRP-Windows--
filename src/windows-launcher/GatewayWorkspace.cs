@@ -2639,6 +2639,7 @@ internal sealed partial class MainWindow
     {
         if (status == "running") return "运行正常";
         if (status == "starting") return "正在启动";
+        if (status == "reconnecting") return "重连中";
         if (status == "error") return "需要检查";
         return "未启动";
     }

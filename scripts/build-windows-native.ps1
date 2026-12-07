@@ -88,14 +88,14 @@ Copy-Item -Force (Join-Path $ProjectRoot "assets\88frp-logo.png") (Join-Path $Pu
 Copy-Item -Force $IconPath (Join-Path $PublishDir "88frp-logo.ico")
 
 $Readme = @(
-  "88FRP Windows 3.8.1",
+  "88FRP Windows 3.8.2",
   "",
   "使用方法：",
   "1. 双击 88FRP.exe 打开原生桌面客户端。",
   "2. 首次启动可设置开机自动运行，之后可在全局设置中调整。",
   "3. 关闭窗口后保持托盘后台运行；右键托盘可打开、重启后台或退出。",
   "4. 修改隧道选择与手动分组后，点击保存更改。",
-  "5. 3.8.1 修复旧安装升级后服务专用解析不会自动补建的问题；",
+  "5. 3.8.2 修复 frpc 进程仍在但节点登录超时后不自动恢复的问题；",
   "6. 3.8.0 起每个网页服务都提供自动双栈、IPv6 专用和 IPv4 专用三条地址；",
   "   统一入口每 5 秒在后台检查 88FRP 节点地址，平台更换节点后无需手动同步；",
   "   远程桌面和 SSH 同样提供自动、IPv6 专用、IPv4 专用线路；",
