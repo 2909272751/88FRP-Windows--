@@ -101,7 +101,7 @@ const DEFAULT_CONSOLE_AUTH = {
 
 function normalizeInstance(instance) {
   return {
-    id: instance.id,
+    id: String(instance.id || "").trim(),
     name: instance.name || "",
     remoteUrl: instance.remoteUrl || "",
     secretKey: instance.secretKey || "",
@@ -110,6 +110,28 @@ function normalizeInstance(instance) {
     createdAt: instance.createdAt || "",
     updatedAt: instance.updatedAt || "",
   };
+}
+
+function normalizeInstancesPayload(value) {
+  let items;
+  if (Array.isArray(value)) {
+    items = value;
+  } else if (value && typeof value === "object" && Array.isArray(value.instances)) {
+    items = value.instances;
+  } else if (value && typeof value === "object" && typeof value.id === "string" && value.id.trim()) {
+    items = [value];
+  } else {
+    return null;
+  }
+
+  if (items.some((item) => !item || typeof item !== "object" || Array.isArray(item))) {
+    return null;
+  }
+  const normalized = items.map(normalizeInstance);
+  if (normalized.some((item) => !item.id)) {
+    return null;
+  }
+  return normalized;
 }
 
 class Store {
@@ -138,6 +160,7 @@ class Store {
     await this.ensureJsonFile(this.accessCenterRuntimeFile, DEFAULT_ACCESS_CENTER_RUNTIME);
     await this.ensureJsonFile(this.consoleAuthFile, DEFAULT_CONSOLE_AUTH);
     await fsp.mkdir(this.accessCenterDir, { recursive: true });
+    await this.readInstances();
   }
 
   async ensureJsonFile(filePath, fallbackValue) {
@@ -168,19 +191,23 @@ class Store {
   }
 
   async writeJson(filePath, value) {
-    const contents = JSON.stringify(value, null, 2);
     await this.withJsonQueue(filePath, async () => {
-      const temporary = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-      try {
-        await fsp.writeFile(temporary, contents, { encoding: "utf8", flag: "wx", mode: 0o600 });
-        const handle = await fsp.open(temporary, "r+");
-        try { await handle.sync(); } finally { await handle.close(); }
-        await replaceFileWithRetry(temporary, filePath);
-        await fsyncDirectory(path.dirname(filePath));
-      } finally {
-        await fsp.rm(temporary, { force: true }).catch(() => {});
-      }
+      await this.writeJsonUnlocked(filePath, value);
     });
+  }
+
+  async writeJsonUnlocked(filePath, value) {
+    const contents = JSON.stringify(value, null, 2);
+    const temporary = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    try {
+      await fsp.writeFile(temporary, contents, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      const handle = await fsp.open(temporary, "r+");
+      try { await handle.sync(); } finally { await handle.close(); }
+      await replaceFileWithRetry(temporary, filePath);
+      await fsyncDirectory(path.dirname(filePath));
+    } finally {
+      await fsp.rm(temporary, { force: true }).catch(() => {});
+    }
   }
 
   async withJsonQueue(filePath, operation) {
@@ -211,7 +238,7 @@ class Store {
   }
 
   async listInstances() {
-    const items = (await this.readJson(this.instancesFile, [])).map(normalizeInstance);
+    const items = await this.readInstances();
     return Promise.all(
       items.map(async (instance) => ({
         ...instance,
@@ -222,7 +249,7 @@ class Store {
   }
 
   async getInstance(instanceId) {
-    const instances = (await this.readJson(this.instancesFile, [])).map(normalizeInstance);
+    const instances = await this.readInstances();
     const instance = instances.find((item) => item.id === instanceId);
     if (!instance) {
       return null;
@@ -237,7 +264,7 @@ class Store {
   }
 
   async createInstance(payload) {
-    const items = await this.readJson(this.instancesFile, []);
+    const items = await this.readInstances();
     const settings = await this.getSettings();
     const now = new Date().toISOString();
     const instance = normalizeInstance({
@@ -260,7 +287,7 @@ class Store {
   }
 
   async updateInstance(instanceId, payload) {
-    const items = (await this.readJson(this.instancesFile, [])).map(normalizeInstance);
+    const items = await this.readInstances();
     const index = items.findIndex((item) => item.id === instanceId);
     if (index < 0) {
       return null;
@@ -278,7 +305,7 @@ class Store {
   }
 
   async deleteInstance(instanceId) {
-    const items = await this.readJson(this.instancesFile, []);
+    const items = await this.readInstances();
     const nextItems = items.filter((item) => item.id !== instanceId);
     if (items.length === nextItems.length) {
       return false;
@@ -287,6 +314,124 @@ class Store {
     await this.writeJson(this.instancesFile, nextItems);
     await fsp.rm(this.getInstanceDir(instanceId), { recursive: true, force: true });
     return true;
+  }
+
+  async readInstances() {
+    return this.withJsonQueue(this.instancesFile, async () => {
+      let value;
+      let raw = "";
+      let hasValue = false;
+      let parseError = null;
+      try {
+        const result = await this.readJsonFileWithRetry(this.instancesFile);
+        value = result.value;
+        raw = result.raw;
+        hasValue = true;
+      } catch (error) {
+        if (error.code === "ENOENT") return [];
+        if (!(error instanceof SyntaxError)) throw error;
+        raw = error.raw || "";
+        parseError = error;
+      }
+
+      let items = hasValue ? normalizeInstancesPayload(value) : null;
+      let recoveredFrom = "";
+      if (!items) {
+        const backup = await this.recoverInstancesFromBackups();
+        if (!backup) {
+          const reason = parseError ? "JSON 语法损坏" : "根结构不是实例数组或可识别的实例对象";
+          throw new Error(
+            `instances.json 已损坏（${reason}），且没有可用的非空备份。为避免丢失实例，后台已停止加载。`
+          );
+        }
+        items = backup.items;
+        recoveredFrom = backup.filePath;
+      }
+
+      if (recoveredFrom || !Array.isArray(value)) {
+        if (raw) await this.preserveCorruptInstances(raw);
+        await this.writeJsonUnlocked(this.instancesFile, items);
+        await this.appendAppLog(
+          `[${new Date().toISOString()}] [WARN] instances.json 已自动修复：` +
+          `${recoveredFrom ? `从备份 ${path.basename(recoveredFrom)} 恢复` : "结构规范化为数组"}，` +
+          `共 ${items.length} 个实例。`
+        ).catch(() => {});
+      }
+      return items;
+    });
+  }
+
+  async readJsonFileWithRetry(filePath, attempts = 3) {
+    let lastError = null;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        const raw = await fsp.readFile(filePath, "utf8");
+        try {
+          return { raw, value: JSON.parse(raw) };
+        } catch (error) {
+          error.raw = raw;
+          throw error;
+        }
+      } catch (error) {
+        lastError = error;
+        if (error.code === "ENOENT" || attempt === attempts - 1) break;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+    }
+    throw lastError;
+  }
+
+  async listInstanceBackupPaths() {
+    const candidates = [
+      `${this.instancesFile}.previous`,
+      `${this.instancesFile}.bak`,
+      `${this.instancesFile}.backup`,
+    ];
+    try {
+      const directory = path.dirname(this.instancesFile);
+      const prefix = `${path.basename(this.instancesFile)}.bak-`;
+      const entries = await fsp.readdir(directory);
+      const timed = [];
+      for (const name of entries.filter((entry) => entry.startsWith(prefix))) {
+        const filePath = path.join(directory, name);
+        try {
+          const stat = await fsp.stat(filePath);
+          if (stat.isFile()) timed.push({ filePath, mtimeMs: stat.mtimeMs });
+        } catch {
+          // Ignore backups that disappear while listing.
+        }
+      }
+      timed.sort((left, right) => right.mtimeMs - left.mtimeMs);
+      candidates.push(...timed.map((item) => item.filePath));
+    } catch {
+      // The data directory may not exist yet; initialize creates it first.
+    }
+    return [...new Set(candidates)];
+  }
+
+  async recoverInstancesFromBackups() {
+    for (const filePath of await this.listInstanceBackupPaths()) {
+      try {
+        const result = await this.readJsonFileWithRetry(filePath, 1);
+        const items = normalizeInstancesPayload(result.value);
+        if (items && items.length > 0) {
+          return { items, filePath };
+        }
+      } catch {
+        // Try the next backup; a valid non-empty backup is required.
+      }
+    }
+    return null;
+  }
+
+  async preserveCorruptInstances(raw) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
+    const target = `${this.instancesFile}.corrupt-${stamp}-${process.pid}`;
+    try {
+      await fsp.writeFile(target, raw, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    } catch {
+      // Recovery must not be blocked by a failed forensic copy.
+    }
   }
 
   async readConfig(instanceId) {

@@ -1,3 +1,22 @@
+## 3.8.3
+
+本次修复实例配置文件被外部工具改写后，后台在 Windows 重启时无法启动的问题。
+
+- `instances.json` 读取时校验根结构：兼容历史数组、单个实例对象和 `{ instances: [...] }` 包装；发现单对象时自动原子重写为数组，并保留实例 ID、地址、同步/自启动偏好和加密密钥。
+- JSON 语法损坏时优先从 `.previous`、`.bak-*` 等最近有效备份恢复；没有非空有效备份时中止加载并保留原文件，不再静默返回空列表。
+- 自动修复前保留 `.corrupt-*` 现场副本，后台日志记录恢复来源和实例数量。
+- 2026-12-11 14:25 本机 `instances.json` 被外部写入为单对象，17:13 重启后后台因此报 `TypeError: (intermediate value).map is not a function` 并退出；已恢复现网并验证 IPv4、IPv6、远程桌面和 SSH。
+- 版本统一到 3.8.3。
+- `npm test`：165 项，164 通过、1 项非 Windows 平台跳过、0 失败。
+- 安装器：`dist/88FRP-Windows-Setup-3.8.3.exe`，44,207,273 字节，SHA-256 `80EEF407AE477EDBB4ABDE537FE7C3384376AEA15A66E5F88D9C76E77F1A86B1`。
+- 便携包：`dist/88FRP-Windows.zip`，62,762,437 字节，SHA-256 `31DCEE13C1355D3BE8FC1F3EE11EEF653B07E5762C65F0F35B80EFDC7F3BC7FE`。
+- 原生入口：`dist/88FRP-Windows-installer-files/88FRP.exe`，422,400 字节，文件版本 `3.8.3.0`，SHA-256 `F3904C23962D28F9C4758CFB71E814F426C5E7CEDB464245CF796DCB77443447`。
+- 后台核心：`dist/88FRP-Windows-installer-files/88frp-web.exe`，112,408,064 字节，SHA-256 `13C1A3E6F77C35BA77823978AF29DB2AD88FF66E61902B7E51EC8F4B4C0E0B87`。
+
+安装包直接覆盖安装，不要先卸载；账号、服务、隧道、端口和加密凭据会保留。
+
+---
+
 ## 3.8.2
 
 本次修复 3.8.1 在本机后台运行较久后，frpc 进程仍在、但 88FRP 控制连接持续超时，界面却仍显示“运行中”并且不会自动恢复的问题。

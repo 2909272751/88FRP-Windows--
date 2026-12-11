@@ -90,7 +90,7 @@ class SyncService {
       method: "GET",
       cache: "no-store",
       headers: {
-        "User-Agent": "88frp-node/3.8.2",
+        "User-Agent": "88frp-node/3.8.3",
         "Cache-Control": "no-cache, no-store, max-age=0",
         Pragma: "no-cache",
         Accept: "text/plain",
